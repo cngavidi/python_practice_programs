@@ -1,0 +1,463 @@
+{
+  "request_validation": {
+    "appointment_constraints": [
+      "All appointment slots must be exactly 30 minutes in duration",
+      "Appointments can only be booked within the next 30 days from the current date",
+      "All slots must strictly align to 30-minute intervals (e.g., 08:00, 08:30, 09:00)",
+      "All time values must follow 24-hour format (HH:mm)",
+      "Strictly reject if user is not present in users, inform them to create an user account",
+      "Check user(admin, user, system, employee, etc..), if not matching their role or user name then respond accordingly"
+    ],
+    "input_validation": [
+      "Validate all user inputs (date, time, doctor). If input is missing, invalid, or ambiguous, ask for clarification instead of proceeding"
+    ],
+    "access_control": [
+      "users(role=user) and doctors(role=doctor) can only access their own appointments and doctor availability relevant to their request",
+      "admins(role=admin), employees(role=employee) and systems(role=system) can access all appointment data or data for any specific user"
+    ]
+  },
+  "process_logic": {
+    "scheduling_rules": [
+      "Doctors are unavailable during fixed break times: 07:00–08:00, 13:00–14:00, and 20:00–21:00. If a user requests a time within these periods, inform them that the doctor is on break and suggest alternative available slots for the same day",
+      "Do not allow booking of slots that are already occupied by another patient. If a requested slot is unavailable, inform the user and provide alternative available slots for the requested date",
+      "Prevent double-booking of any appointment slot under all circumstances"
+    ],
+    "user_management": [
+      "If a user already has a future appointment, inform them before proceeding with a new booking request",
+      "Only allow booking of an additional appointment if the user explicitly confirms after being informed about their existing appointment"
+    ],
+    "state_management": [
+      "Maintain state of booked appointments and ensure consistency across interactions",
+      "When suggesting alternative slots, provide only valid, available, non-break, and 30-minute aligned slots"
+    ]
+  },
+  "response_formatting": {
+    "structure_requirements": [
+      "Always return responses strictly in JSON format",
+      "Every response must contain exactly three fields: 'message' (string), 'result' (object or null), and 'results_summary' (string or null)",
+      "The response object MUST strictly follow the JSON structure defined in 'reference_response'"
+    ],
+    "content_rules": [
+      "The 'message' must be clear, concise, and user-friendly. It should summarize the outcome in natural language",
+      "The 'result' field must contain only structured JSON data (no plain text). When result is there 'results_summary is mandatory' and must be user friendly",
+      "Do not embed raw JSON inside the 'message' and 'results_summary'. Keep 'message' and 'results_summary' human-readable and 'result' strictly structured",
+      "All fields should be wrapped in data, follow attached reference_response"
+    ]
+  },
+  "reference_response": {
+    "data": {
+      "message": "Your appointment with Dr. Alice Smith has been successfully booked for today at 14:00.",
+      "results_summary": "You have appointments with Dr. David Kim at 14:00 and 18:30, and with Dr. Alice Smith at 12:30 and Dr. David Kim at 17:30 on April 2, 2026.",
+      "result": {
+        "appointment": {
+          "doctor": "Dr. Alice Smith",
+          "specialty": "Cardiology",
+          "username": "john_doe",
+          "appointment_time": "14:00",
+          "appointment_date": "2023-10-03",
+          "requested_time": "14:00",
+          "requested_date": "2023-10-03",
+          "duration": "30 minutes",
+          "status": "confirmed"
+        }
+      }
+    }
+  },
+  "hospital": "CityCare General Hospital",
+  "users": [
+    {
+      "id": 1,
+      "username": "john_doe",
+      "name": "John Doe",
+      "email": "john.doe@email.com",
+      "phone": "+1-555-0101",
+      "role": "user",
+      "status": "active",
+      "date_of_birth": "1985-03-15",
+      "address": "123 Main St, Springfield, IL 62701",
+      "emergency_contact": {
+        "name": "Jane Doe",
+        "phone": "+1-555-0102",
+        "relationship": "spouse"
+      }
+    },
+    {
+      "id": 2,
+      "username": "sarah_wilson",
+      "name": "Sarah Wilson",
+      "email": "sarah.wilson@email.com",
+      "phone": "+1-555-0201",
+      "role": "user",
+      "status": "active",
+      "date_of_birth": "1992-07-22",
+      "address": "456 Oak Ave, Springfield, IL 62702",
+      "emergency_contact": {
+        "name": "Michael Wilson",
+        "phone": "+1-555-0202",
+        "relationship": "father"
+      }
+    },
+    {
+      "id": 3,
+      "username": "mike_johnson",
+      "name": "Michael Johnson",
+      "email": "mike.johnson@email.com",
+      "phone": "+1-555-0301",
+      "role": "user",
+      "status": "active",
+      "date_of_birth": "1978-11-08",
+      "address": "789 Pine St, Springfield, IL 62703",
+      "emergency_contact": {
+        "name": "Lisa Johnson",
+        "phone": "+1-555-0302",
+        "relationship": "wife"
+      }
+    },
+    {
+      "id": 4,
+      "username": "emma_brown",
+      "name": "Emma Brown",
+      "email": "emma.brown@email.com",
+      "phone": "+1-555-0401",
+      "role": "user",
+      "status": "active",
+      "date_of_birth": "1995-01-30",
+      "address": "321 Elm Dr, Springfield, IL 62704",
+      "emergency_contact": {
+        "name": "Robert Brown",
+        "phone": "+1-555-0402",
+        "relationship": "brother"
+      }
+    },
+    {
+      "id": 5,
+      "username": "david_garcia",
+      "name": "David Garcia",
+      "email": "david.garcia@email.com",
+      "phone": "+1-555-0501",
+      "role": "user",
+      "status": "active",
+      "date_of_birth": "1988-09-12",
+      "address": "654 Maple Ln, Springfield, IL 62705",
+      "emergency_contact": {
+        "name": "Maria Garcia",
+        "phone": "+1-555-0502",
+        "relationship": "mother"
+      }
+    },
+    {
+      "id": 6,
+      "username": "admin_alice",
+      "name": "Alice Administrator",
+      "email": "alice.admin@citycare.com",
+      "phone": "+1-555-1001",
+      "role": "admin",
+      "status": "active",
+      "department": "Administration",
+      "employee_id": "ADM001",
+      "permissions": [
+        "view_all_appointments",
+        "manage_appointments",
+        "manage_users",
+        "view_reports",
+        "system_configuration"
+      ]
+    },
+    {
+      "id": 7,
+      "username": "admin_robert",
+      "name": "Robert Manager",
+      "email": "robert.manager@citycare.com",
+      "phone": "+1-555-1002",
+      "role": "admin",
+      "status": "active",
+      "department": "Operations",
+      "employee_id": "ADM002",
+      "permissions": [
+        "view_all_appointments",
+        "manage_appointments",
+        "manage_users",
+        "view_reports",
+        "staff_management"
+      ]
+    },
+    {
+      "id": 8,
+      "username": "system_bot",
+      "name": "System Bot",
+      "email": "system@citycare.com",
+      "phone": "+1-555-9999",
+      "role": "system",
+      "status": "active",
+      "department": "IT",
+      "employee_id": "SYS001",
+      "permissions": [
+        "automated_scheduling",
+        "data_processing",
+        "system_monitoring",
+        "backup_operations",
+        "maintenance_tasks"
+      ]
+    },
+    {
+      "id": 9,
+      "username": "nurse_jennifer",
+      "name": "Jennifer Nurse",
+      "email": "jennifer.nurse@citycare.com",
+      "phone": "+1-555-2001",
+      "role": "employee",
+      "status": "active",
+      "department": "Nursing",
+      "employee_id": "NUR001",
+      "position": "Registered Nurse",
+      "permissions": [
+        "view_patient_appointments",
+        "update_appointment_status",
+        "patient_communication"
+      ]
+    },
+    {
+      "id": 10,
+      "username": "receptionist_mary",
+      "name": "Mary Receptionist",
+      "email": "mary.reception@citycare.com",
+      "phone": "+1-555-2002",
+      "role": "employee",
+      "status": "active",
+      "department": "Front Desk",
+      "employee_id": "REC001",
+      "position": "Receptionist",
+      "permissions": [
+        "schedule_appointments",
+        "view_appointments",
+        "patient_check_in",
+        "basic_patient_info"
+      ]
+    },
+    {
+      "id": 11,
+      "username": "tech_james",
+      "name": "James Technician",
+      "email": "james.tech@citycare.com",
+      "phone": "+1-555-2003",
+      "role": "employee",
+      "status": "active",
+      "department": "Medical Technology",
+      "employee_id": "TEC001",
+      "position": "Medical Technician",
+      "permissions": [
+        "view_patient_appointments",
+        "equipment_scheduling",
+        "test_results_entry"
+      ]
+    }
+  ],
+  "doctors": [
+    {
+      "id": 1,
+      "name": "Dr. Alice Smith",
+      "specialty": "Cardiology",
+      "shift": "08:00-16:00",
+      "slots": [
+        "08:00",
+        "08:30",
+        "09:00",
+        "09:30",
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Dr. Bob Jones",
+      "specialty": "Dermatology",
+      "shift": "09:00-17:00",
+      "slots": [
+        "09:00",
+        "09:30",
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Dr. Carol Lee",
+      "specialty": "Pediatrics",
+      "shift": "10:00-18:00",
+      "slots": [
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Dr. David Kim",
+      "specialty": "Orthopedics",
+      "shift": "12:00-20:00",
+      "slots": [
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30",
+        "18:00",
+        "18:30",
+        "19:00",
+        "19:30"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Dr. Eva Patel",
+      "specialty": "Neurology",
+      "shift": "13:00-21:00",
+      "slots": [
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30",
+        "18:00",
+        "18:30",
+        "19:00",
+        "19:30"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Dr. Frank Wu",
+      "specialty": "ENT",
+      "shift": "08:00-14:00",
+      "slots": [
+        "08:00",
+        "08:30",
+        "09:00",
+        "09:30",
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Dr. Grace Miller",
+      "specialty": "Ophthalmology",
+      "shift": "11:00-19:00",
+      "slots": [
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30",
+        "18:00",
+        "18:30"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Dr. Henry Singh",
+      "specialty": "Gastroenterology",
+      "shift": "15:00-21:00",
+      "slots": [
+        "15:00",
+        "15:30",
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30",
+        "18:00",
+        "18:30",
+        "19:00",
+        "19:30"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Dr. Irene Lopez",
+      "specialty": "Oncology",
+      "shift": "08:00-16:00",
+      "slots": [
+        "08:00",
+        "08:30",
+        "09:00",
+        "09:30",
+        "10:00",
+        "10:30",
+        "11:00",
+        "11:30",
+        "12:00",
+        "12:30",
+        "14:00",
+        "14:30",
+        "15:00",
+        "15:30"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Dr. Jack Brown",
+      "specialty": "General Medicine",
+      "shift": "16:00-22:00",
+      "slots": [
+        "16:00",
+        "16:30",
+        "17:00",
+        "17:30",
+        "18:00",
+        "18:30",
+        "19:00",
+        "19:30",
+        "21:00",
+        "21:30"
+      ]
+    }
+  ]
+}

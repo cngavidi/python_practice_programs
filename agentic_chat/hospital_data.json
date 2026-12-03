@@ -1,0 +1,57 @@
+{
+  "hospital_name": "City General Hospital",
+  "address": "123 Medical Center Drive, Healthcare City, HC 12345",
+  "phone": "+1-555-HOSPITAL",
+  "emergency": "+1-555-EMERGENCY",
+  "visiting_hours": "9:00 AM - 8:00 PM",
+  "departments": [
+    {
+      "name": "Cardiology",
+      "services": ["Heart Surgery", "Cardiac Catheterization", "Echocardiography", "Stress Testing"]
+    },
+    {
+      "name": "Orthopedics",
+      "services": ["Joint Replacement", "Sports Medicine", "Fracture Care", "Spine Surgery"]
+    },
+    {
+      "name": "Neurology",
+      "services": ["Brain Surgery", "Stroke Care", "Epilepsy Treatment", "Memory Disorders"]
+    },
+    {
+      "name": "Emergency Medicine",
+      "services": ["24/7 Emergency Care", "Trauma Surgery", "Critical Care", "Ambulance Services"]
+    }
+  ],
+  "doctors": [
+    {
+      "name": "Dr. Sarah Johnson",
+      "department": "Cardiology",
+      "specialization": "Interventional Cardiology",
+      "available_slots": ["Monday 9-12", "Wednesday 2-5", "Friday 10-3"]
+    },
+    {
+      "name": "Dr. Michael Chen",
+      "department": "Orthopedics",
+      "specialization": "Joint Replacement Surgery",
+      "available_slots": ["Tuesday 8-11", "Thursday 1-4", "Saturday 9-12"]
+    },
+    {
+      "name": "Dr. Emily Rodriguez",
+      "department": "Neurology",
+      "specialization": "Stroke and Cerebrovascular Disease",
+      "available_slots": ["Monday 1-4", "Wednesday 9-12", "Friday 2-5"]
+    },
+    {
+      "name": "Dr. James Wilson",
+      "department": "Emergency Medicine",
+      "specialization": "Emergency and Trauma Care",
+      "available_slots": ["24/7 Emergency Coverage"]
+    }
+  ],
+  "policies": {
+    "appointment_cancellation": "24 hours advance notice required",
+    "insurance_accepted": ["Medicare", "Medicaid", "Blue Cross", "Aetna", "Cigna"],
+    "payment_methods": ["Cash", "Credit Card", "Insurance", "Payment Plans"],
+    "visitor_policy": "2 visitors per patient, visiting hours 9 AM - 8 PM"
+  }
+}

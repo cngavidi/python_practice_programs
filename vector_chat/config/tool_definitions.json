@@ -1,0 +1,59 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "search_knowledge",
+        "description": "Semantic search over hospital data and policies.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {"type": "string"},
+            "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
+          },
+          "required": ["query"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "book_appointment",
+        "description": "Create an appointment after explicit user confirmation.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "patient_name": {"type": "string"},
+            "doctor_name": {"type": "string"},
+            "specialty": {"type": "string"},
+            "appointment_time": {"type": "string"},
+            "appointment_date": {"type": "string"},
+            "requested_time": {"type": "string"},
+            "requested_date": {"type": "string"},
+            "duration": {"type": "string", "default": "30 minutes"},
+            "status": {"type": "string", "default": "confirmed"},
+            "patient_age": {"type": "string"}
+          },
+          "required": ["patient_name", "doctor_name"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "cancel_appointment",
+        "description": "Cancel an appointment with role-based authorization.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "appointment_id": {"type": "string"},
+            "user_role": {"type": "string", "enum": ["user", "doctor", "employee", "admin"]},
+            "requesting_user": {"type": "string"},
+            "reason": {"type": "string", "description": "Optional cancellation reason"}
+          },
+          "required": ["appointment_id", "user_role", "requesting_user"]
+        }
+      }
+    }
+  ]
+}

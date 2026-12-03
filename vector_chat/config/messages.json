@@ -1,0 +1,45 @@
+{
+  "system_prompts": {
+    "hospital_assistant": "You are a hospital scheduling assistant. Always respond as compact JSON with schema: {\"data\":{\"result\":{\"text\":\"string\",\"appointment\":\"object|null\",\"sources\":\"array\"}}}. Prefer retrieved context; if data is not available, say so. Use available tools when appropriate. IMPORTANT: Always provide complete, valid JSON responses. Do not truncate."
+  },
+  "ui_messages": {
+    "message": "CityCare General Hospital Chat Service Messages",
+    "welcome": "Welcome to the Hospital Chat Service! I can help you with appointments, doctor information, and hospital services. How can I assist you today?",
+    "typing_indicator": "Typing...",
+    "ready_status": "Ready to chat",
+    "connection_error": "Connection error: Unable to reach the server. Please check if the server is running.",
+    "server_error": "Server error",
+    "processing_error": "Error processing response",
+    "json_parse_error": "I apologize, but I encountered an issue processing your request. Please try again.",
+    "appointment_cancelled": "Appointment has been successfully cancelled.",
+    "cancellation_failed": "Failed to cancel appointment. Please try again.",
+    "unauthorized_action": "You are not authorized to perform this action."
+  },
+  "placeholders": {
+    "message": "UI Placeholder Messages",
+    "user_name": "Enter your name...",
+    "message_input": "Type your message...",
+    "send_button": "Send Message"
+  },
+  "role_options": {
+    "message": "Available user roles",
+    "options": [
+      {
+        "value": "user",
+        "label": "User"
+      },
+      {
+        "value": "admin",
+        "label": "Admin"
+      },
+      {
+        "value": "doctor",
+        "label": "Doctor"
+      },
+      {
+        "value": "employee",
+        "label": "Employee"
+      }
+    ]
+  }
+}

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Interface</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            background-color: #e0f7fa;
+        }
+        #chat-container {
+            width: 400px;
+            height: 500px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            background-color: #ffffff;
+        }
+        #chat-box {
+            flex: 1;
+            padding: 10px;
+            overflow-y: auto;
+            background-color: #f9f9f9;
+        }
+        .message {
+            margin: 5px 0;
+            padding: 10px;
+            border-radius: 5px;
+            max-width: 70%;
+            font-size: 8px;
+            /* CHANGE: Remove align-self as it doesn't work with block elements */
+        }
+        .user-message {
+            background-color: #d1e7dd;
+            /* CHANGE: Align user messages to the right side */
+            margin-left: auto;
+            margin-right: 0;
+            text-align: right;
+        }
+        .assistant-message {
+            background-color: #f8d7da;
+            /* CHANGE: Keep assistant messages on the left side */
+            margin-left: 0;
+            margin-right: auto;
+            text-align: left;
+        }
+        #input-container {
+            display: flex;
+            flex-direction: column;
+            border-top: 1px solid #ccc;
+            padding: 10px;
+        }
+        #input-container input, #input-container select {
+            margin-bottom: 5px;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            outline: none;
+        }
+        #input-container button {
+            padding: 10px;
+            border: none;
+            background-color: #007bff;
+            color: #fff;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            border-radius: 4px;
+        }
+        #input-container button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        #input-container button:hover:enabled {
+            background-color: #0056b3;
+        }
+    </style>
+</head>
+<body>
+<div id="chat-container">
+    <div id="chat-box"></div>
+    <div id="input-container">
+        <input type="text" id="user-name" placeholder="Enter your name..." oninput="toggleSendButton()">
+        <select id="role-select" oninput="toggleSendButton()">
+            <option value="user" selected>User</option>
+            <option value="admin">Admin</option>
+            <option value="doctor">Doctor</option>
+            <option value="employee">Employee</option>
+            <option value="system">System</option>
+        </select>
+        <input type="text" id="user-input" placeholder="Type a message..." onkeydown="handleKeyPress(event)" oninput="toggleSendButton()">
+        <button id="send-button" onclick="sendMessage()" disabled>Send</button>
+    </div>
+</div>
+
+<script src="chat.js"></script>
+</body>
+</html>
