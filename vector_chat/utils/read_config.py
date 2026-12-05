@@ -1,6 +1,9 @@
 import configparser
+import logging
 import os
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 def get_config_value(section: str, key: str, config_file: str = "config/config.ini") -> Optional[str]:
@@ -26,18 +29,18 @@ def get_config_value(section: str, key: str, config_file: str = "config/config.i
                 break
         else:
             # If no config file found, return None
-            print(f"Warning: Config file not found in any of these locations: {possible_paths}")
+            logger.warning("Configuration file was not found")
             return None
 
         # Get the value from the specified section and key
         if section in config and key in config[section]:
             return config[section][key]
         else:
-            print(f"Warning: Section '{section}' or key '{key}' not found in config")
+            logger.warning("Configuration value was not found")
             return None
 
     except Exception as e:
-        print(f"Error reading config: {e}")
+        logger.error("Failed to read configuration", extra={"error_type": type(e).__name__})
         return None
 
 
@@ -71,23 +74,23 @@ def get_all_config_values(config_file: str = "config/config.ini") -> dict:
         return result
 
     except Exception as e:
-        print(f"Error reading all config values: {e}")
+        logger.error("Failed to read configuration values", extra={"error_type": type(e).__name__})
         return {}
 
 
 if __name__ == "__main__":
     # Test the configuration reader
-    print("Testing configuration reader...")
+    logger.info("Testing configuration reader")
 
     # Test getting OpenAI API key
     api_key = get_config_value("openai", "open_api_key")
     if api_key:
-        print(f"OpenAI API key found: {api_key[:10]}...")
+        logger.info("OpenAI API key is configured")
     else:
-        print("OpenAI API key not found")
+        logger.warning("OpenAI API key is not configured")
 
     # Test getting all config values
     all_config = get_all_config_values()
-    print(f"Found {len(all_config)} configuration sections")
+    logger.info("Configuration sections loaded", extra={"section_count": len(all_config)})
     for section in all_config:
-        print(f"  - {section}: {len(all_config[section])} keys")
+        logger.info("Configuration section loaded", extra={"section": section, "key_count": len(all_config[section])})

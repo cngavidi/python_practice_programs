@@ -2,7 +2,7 @@
 
 **Status:** As-implemented design with production recommendations  
 **Scope:** `vector_chat` application  
-**Last reviewed:** 2026-12-04
+**Last reviewed:** 2026-12-05
 
 ## 1. Purpose
 
@@ -42,12 +42,21 @@ flowchart LR
     Config[JSON configuration and hospital_data.json] --> Manager[ConfigManager]
     Manager --> Chat
     Chat -->|chat completion and tool requests| OpenAI[OpenAI API]
+    Chat -->|candidate answer and authorized evidence for review| OpenAI
+    Chat -->|redacted review events| Collector[OpenTelemetry Collector]
     Chat -->|embeddings, retrieval, history, appointments| Vector[VectorStoreService]
     Chat --> Tools[ToolExecutor]
     Tools -->|search, book, cancel| Vector
     Manager --> Vector
     Vector -->|embedding requests| OpenAI
     Vector --> Pinecone[(Pinecone index)]
+    Flask -->|OTLP traces and logs| Collector
+    Flask -->|GET /metrics| Prometheus[Prometheus]
+    Collector --> Tempo[(Tempo traces)]
+    Collector --> Loki[(Loki logs)]
+    Prometheus --> Grafana[Grafana]
+    Tempo --> Grafana
+    Loki --> Grafana
 ```
 
 The application is a Python/Flask service. `app.py` creates the Flask app and a `ChatService`; the browser UI in `ui/vector_chat.js` posts chat requests to `/chat`. `ChatService` coordinates configuration, the OpenAI client, the vector store, and tool calls. `VectorStoreService` is the Pinecone adapter and owns embedding, chunking, indexing, search, and persistence operations. `ToolExecutor` validates and performs supported search and appointment operations.
@@ -57,12 +66,13 @@ The application is a Python/Flask service. `app.py` creates the Flask app and a 
 | Component | Responsibility | Main implementation |
 | --- | --- | --- |
 | Flask/API | HTTP endpoints, JSON decoding, request-body size limit, HTTP status mapping, CORS | `app.py` |
-| Chat orchestration | Request validation, user resolution, context preparation, model calls, tool-call limits, output validation, message persistence | `services/chat_service.py` |
+| Chat orchestration and response guardrails | Request validation, authorized context, model/tool calls, schema validation, evidence review, one safe retry, response persistence | `services/chat_service.py` |
 | Tool execution | Search filtering; booking constraints and duplicate checks; cancellation authorization | `services/tool_executor.py` |
 | Vector persistence | Pinecone initialization, embedding batches, chunk creation, upsert/search, record reads and mutations | `services/vector_store_service.py` |
 | Configuration | Loads app settings and JSON data/configuration; caches loaded values | `utils/config_manager.py`, `utils/read_config.py`, `config/` |
 | Browser client | Collects a user name and prompt, calls `/chat`, renders the response | `ui/agentic_chat.html`, `ui/vector_chat.js` |
 | Index initializer | Loads `hospital_data.json` and indexes it into Pinecone | `utils/initialize_data.py` |
+| Observability | JSON logs, Flask traces, low-cardinality request metrics, local Grafana backends and provisioning | `observability.py`, `observability/` |
 
 ## 5. Request and interaction flows
 
@@ -76,6 +86,7 @@ sequenceDiagram
     participant Vector as VectorStoreService
     participant OpenAI as OpenAI API
     participant Tools as ToolExecutor
+    participant Logs as JSON and OTLP logs
 
     Client->>API: POST /chat (user, prompt, parameters)
     API->>API: Parse JSON and enforce request size
@@ -102,7 +113,32 @@ sequenceDiagram
             Chat->>OpenAI: Continue completion with tool result
             OpenAI-->>Chat: Assistant response or tool calls
         end
-        Chat->>Chat: Validate structured response JSON
+        loop At most one response retry
+            Chat->>Chat: Check for empty output and validate response JSON
+            alt Candidate has valid schema and non-empty answer
+                Chat->>OpenAI: Review claims against retrieved evidence and tool outcomes
+                OpenAI-->>Chat: Grounding verdict, conflicts, unsupported claims, promises
+            else Empty or invalid candidate
+                Chat->>Chat: Record empty-response or schema finding
+            end
+            alt Candidate is empty, invalid, or flagged
+                Chat->>Logs: Emit redacted review event with hashes and issue types
+                alt Retry is available
+                    Note over Chat: Retry includes original request, candidate, and conflicts; tools are disabled
+                    Chat->>OpenAI: Generate one corrected response
+                    OpenAI-->>Chat: Corrected candidate
+                    Chat->>Chat: Validate and review corrected candidate
+                    opt Corrected candidate remains empty or flagged
+                        Chat->>Logs: Emit redacted review event
+                        Chat->>Chat: Select safe fallback response
+                    end
+                else Retry already used or unavailable
+                    Chat->>Chat: Select safe fallback response
+                end
+            else Candidate accepted
+                Chat->>Chat: Continue with verified response
+            end
+        end
         Chat->>Vector: Save assistant response
         Chat-->>API: Response payload and HTTP status
         API-->>Client: JSON response
@@ -114,7 +150,9 @@ sequenceDiagram
 3. The user message is written to the `chat_history` namespace. The service reads recent messages and appointment records, filters appointment context by the configured role, and searches `hospital_knowledge` for relevant references.
 4. The service sends a system instruction, prior history as user/assistant messages, the current request, and the authorized context to the OpenAI chat-completions API.
 5. If the model requests a tool, the service validates the call and applies per-turn call/argument limits. `ToolExecutor` handles knowledge search, booking, or cancellation. Mutating tools require explicit intent; booking also enforces configured doctor availability, date/time rules, break periods, and duplicate-slot checks.
-6. The model generates the final response. `ChatService` cleans and validates the expected response structure, stores the assistant message, and returns JSON to the client.
+6. `ChatService` validates the response schema and reviews factual claims against retrieved hospital references, caller-authorized appointments, and actual tool results. The review also checks unsupported completed-action claims and future promises; a model judge supplements deterministic booking/cancellation checks, but is not a formal proof of truth.
+7. Empty, invalid, contradictory, unsupported, or overpromising answers are logged as structured review events and get at most one corrective generation. The retry receives the original request, prior candidate, and findings, with tools disabled to prevent duplicate mutations. If the retry is still empty or flagged, the service returns a static safe fallback instead of the candidate.
+8. Only a candidate that passes the configured checks, or the safe fallback, is saved as the assistant message and returned as the existing `data.result` JSON payload.
 
 The public success payload currently follows `data.result`, with `text`, `appointment`, and `sources` fields. Errors are returned as an `error` object with an appropriate HTTP status where handled.
 
@@ -152,6 +190,7 @@ The current source for hospital reference data is `config/hospital_data.json`. P
 | --- | --- | --- |
 | `POST /chat` | Validate a chat request, run orchestration, return structured JSON | Main application endpoint |
 | `GET /` | Return a basic service health response | Does not establish downstream OpenAI/Pinecone readiness |
+| `GET /metrics` | Expose HTTP counters and latency histograms for Prometheus | Labels use method, route template, and status; metrics requests are excluded |
 | `POST /refresh-hospital-data` | Re-index the hospital data currently provided by `ConfigManager` | Does not invalidate the JSON cache; no authentication/authorization is implemented |
 
 `config/api_config.json` also names a `/cancel-appointment` endpoint, but `app.py` does not register that route. Cancellation is currently available through the chat tool path, not through a standalone HTTP endpoint.
@@ -162,6 +201,8 @@ The current source for hospital reference data is `config/hospital_data.json`. P
 - Pinecone credentials and index settings are loaded from environment variables: `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `PINECONE_CLOUD`, `PINECONE_REGION`, and `PINECONE_DIMENSION`.
 - Chunk size/overlap are configurable with `VECTOR_CHUNK_SIZE` and `VECTOR_CHUNK_OVERLAP`.
 - API limits and defaults are in `config/api_config.json`; system instructions and tool schemas are in `config/messages.json` and `config/tool_definitions.json`.
+- JSON logs include trace/span correlation and are exported with OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured; Flask traces use the same Collector.
+- Prometheus request metrics are exposed at `/metrics` (`PROMETHEUS_METRICS_PATH` can override the path). The local stack and Grafana provisioning are in `observability/`.
 - Runtime availability depends on the Flask process, valid OpenAI credentials/service, Pinecone credentials/service, and compatible index dimensions.
 
 ## 9. Security, privacy, and reliability considerations
@@ -172,6 +213,8 @@ The current source for hospital reference data is `config/hospital_data.json`. P
 - User resolution against configured active users; role-aware appointment context filtering.
 - Retrieved knowledge is restricted to selected record types, and history/retrieved text is treated as untrusted context.
 - Tool arguments, output structure, tool-call count, and mutation intent are bounded or validated.
+- Response content is schema-checked and reviewed against retrieved evidence and successful tool outcomes; false appointment completion claims and unsupported future commitments are flagged, with one tools-disabled retry before a safe fallback. The optional `guardrails.response_review_model` setting selects the judge model; otherwise it uses the configured chat model.
+- Review logs include request/response hashes, issue categories, and counts by default. Raw request, answer, and conflict text is omitted unless `guardrails.include_review_content_in_logs` is explicitly enabled.
 - Booking checks availability and serializes check-and-create within one process.
 
 ### Known limitations and recommended actions
@@ -181,13 +224,13 @@ The current source for hospital reference data is `config/hospital_data.json`. P
 3. **Credential management:** A credential is currently present in `config/config.ini`. Rotate any credential committed or shared in source, remove it from tracked configuration, and load secrets from a managed secret store or deployment environment.
 4. **Sensitive data in vectors:** User contact details and appointment/patient fields may be included in embedded text or Pinecone metadata. Minimize indexed personal data, define retention/deletion rules, restrict Pinecone access, and assess encryption, residency, and applicable healthcare privacy requirements.
 5. **Endpoint protection and CORS:** The refresh endpoint has no authorization check, and CORS is enabled without an explicit origin allowlist. Restrict refresh to administrators and configure allowed origins; apply authentication, rate limiting, and transport security at the service boundary.
-6. **Operational resilience:** The health route reports process health rather than downstream readiness. Add dependency-aware readiness checks, bounded timeouts/retries, structured redacted logs, metrics for latency/errors/tool calls, and alerting. Avoid logging prompt or personal data.
+6. **Operational resilience:** The health route reports process health rather than downstream readiness. JSON stdout logs, OTLP traces/log forwarding, and Prometheus HTTP request latency/status metrics are implemented; the Compose stack is local-development only. The LLM-as-judge review is probabilistic and adds latency/cost; it can miss or overflag claims and must not replace domain rules, source-quality controls, or human review for high-impact decisions. Add dependency-aware readiness checks, bounded timeouts/retries, domain/dependency metrics, alerting, and production-grade backend security/retention. Keep raw review content disabled unless the log sink has suitable access control and retention, and review automatically captured span attributes before production use.
 7. **Refresh semantics:** `ConfigManager` caches `hospital_data.json`, but the refresh route does not clear that cache. Add explicit cache invalidation/reload if operators need file changes to take effect without restarting the process.
 8. **Index lifecycle:** Startup can create an index and requires correct embedding dimensions. Manage production index creation/migration explicitly, version the embedding/chunk configuration, and plan re-indexing when these values change.
 
 ## 10. Deployment view and scaling
 
-The application currently starts a Flask server on port `5001` when run directly. No container, load-balancer, or production WSGI deployment definition is included in this project area. A production deployment should use a production WSGI server behind TLS termination and an authenticated API gateway, inject secrets at runtime, and separate liveness from readiness checks.
+The application currently starts a Flask server on port `5001` when run directly. `observability/docker-compose.yml` runs only the local telemetry backends; the Flask application is started separately and exposes `/metrics` for Prometheus. No application container, load-balancer, or production WSGI deployment definition is included in this project area. A production deployment should use a production WSGI server behind TLS termination and an authenticated API gateway, inject secrets at runtime, and separate liveness from readiness checks.
 
 The Flask service can be replicated for stateless chat orchestration only after transactional appointment state and identity management move to shared, correctly coordinated services. Pinecone and OpenAI are external managed dependencies; monitor their latency, failures, usage, and costs independently.
 

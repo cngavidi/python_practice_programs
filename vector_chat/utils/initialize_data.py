@@ -1,9 +1,12 @@
 """Initialize vector database with hospital data."""
+import logging
 import os
 import json
 from openai import OpenAI
 from utils.config_manager import config_manager
 from services.vector_store_service import VectorStoreService
+
+logger = logging.getLogger(__name__)
 
 
 def load_hospital_data_from_json() -> dict:
@@ -16,14 +19,14 @@ def load_hospital_data_from_json() -> dict:
         if os.path.exists(hospital_data_file):
             with open(hospital_data_file, 'r', encoding='utf-8') as f:
                 hospital_data = json.load(f)
-                print(f"✅ Loaded hospital data from {hospital_data_file}")
+                logger.info("Hospital data loaded from configuration")
                 return hospital_data
         else:
-            print(f"❌ Hospital data file not found at {hospital_data_file}")
+            logger.error("Hospital data file was not found")
             return {}
 
     except Exception as e:
-        print(f"❌ Error loading hospital data: {e}")
+        logger.error("Failed to load hospital data", extra={"error_type": type(e).__name__})
         return {}
 
 
@@ -39,30 +42,36 @@ def initialize_vector_database():
         hospital_data = load_hospital_data_from_json()
 
         if not hospital_data:
-            print("❌ No hospital data to index")
+            logger.warning("No hospital data to index")
             return
 
         # Index the hospital data
         vector_service.index_hospital_data(hospital_data)
 
-        print("✅ Hospital data loaded and indexed successfully!")
-        print(f"📊 Data Summary:")
-        print(f"   - Users: {len(hospital_data.get('users', []))}")
-        print(f"   - Doctors: {len(hospital_data.get('doctors', []))}")
+        logger.info(
+            "Hospital data indexed successfully",
+            extra={
+                "user_count": len(hospital_data.get("users", [])),
+                "doctor_count": len(hospital_data.get("doctors", [])),
+            },
+        )
 
         # Count validation rules
         request_validation = hospital_data.get('request_validation', {})
         process_logic = hospital_data.get('process_logic', {})
         response_formatting = hospital_data.get('response_formatting', {})
 
-        print(f"   - Request Validation Rules: {sum(len(rules) for rules in request_validation.values())}")
-        print(f"   - Process Logic Rules: {sum(len(rules) for rules in process_logic.values())}")
-        print(f"   - Response Formatting Rules: {sum(len(rules) for rules in response_formatting.values())}")
-
-        print(f"   - Hospital: {hospital_data.get('hospital', 'N/A')}")
+        logger.info(
+            "Hospital rules loaded",
+            extra={
+                "request_validation_rule_count": sum(len(rules) for rules in request_validation.values()),
+                "process_rule_count": sum(len(rules) for rules in process_logic.values()),
+                "response_formatting_rule_count": sum(len(rules) for rules in response_formatting.values()),
+            },
+        )
 
     except Exception as e:
-        print(f"❌ Error initializing vector database: {e}")
+        logger.error("Failed to initialize vector database", extra={"error_type": type(e).__name__})
 
 
 if __name__ == "__main__":

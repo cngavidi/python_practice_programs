@@ -1,90 +1,129 @@
+import hashlib
 import json
 import logging
 import uuid
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 
-import chromadb
-import numpy as np
-from chromadb.api.types import EmbeddingFunction, Documents, Embeddings
+import tiktoken
 from openai import OpenAI
+from pinecone import Pinecone, ServerlessSpec
 
 from utils.config_manager import config_manager
 
 
-class OpenAIEmbeddingFunction(EmbeddingFunction[Documents]):
-    """OpenAI embedding function for ChromaDB."""
-
-    def __init__(self, openai_client: OpenAI, model: str = "text-embedding-3-small"):
-        super().__init__()
-        self._client = openai_client
-        self._model = model
-        self.logger = logging.getLogger(__name__)
-
-    def __call__(self, input_data: Documents) -> Embeddings:
-        """Generate embeddings for documents."""
-        try:
-            texts: List[str]
-            if isinstance(input_data, str):
-                texts = [input_data]
-            else:
-                texts = list(input_data) if input_data else []
-
-            if not texts:
-                return []
-
-            resp = self._client.embeddings.create(model=self._model, input=texts)
-            embeddings = [np.array(d.embedding, dtype=np.float32) for d in resp.data]
-            return embeddings
-
-        except Exception as e:
-            self.logger.error(f"Failed to generate embeddings: {e}")
-            raise
-
-
 class VectorStoreService:
-    """Service for vector store operations with complete data persistence."""
+    """Service for Pinecone vector operations and OpenAI embeddings."""
+
+    EMBEDDING_BATCH_SIZE = 100
+    UPSERT_BATCH_SIZE = 100
+    DELETE_BATCH_SIZE = 1000
 
     def __init__(self, openai_client: OpenAI):
         self.config = config_manager.get_config()
         self.logger = logging.getLogger(__name__)
+        self.openai_client = openai_client
+        self._vector_config = self.config.vector_store
+        self._embedding_model = self._vector_config.embedding_model
+        self._chunk_size = self._vector_config.chunk_size
+        self._chunk_overlap = self._vector_config.chunk_overlap
 
-        # Initialize OpenAI embedding function
-        self._embed = OpenAIEmbeddingFunction(
-            openai_client,
-            model=self.config.vector_store.embedding_model
-        )
+        if self._chunk_size <= 0 or not 0 <= self._chunk_overlap < self._chunk_size:
+            raise ValueError("Vector chunk size and overlap configuration is invalid")
+        if self._vector_config.embedding_dimension <= 0:
+            raise ValueError("Pinecone embedding dimension must be positive")
+        if not self._vector_config.pinecone_api_key:
+            raise ValueError("PINECONE_API_KEY must be configured")
 
-        # Initialize ChromaDB with PersistentClient for proper file system persistence
-        self._db = chromadb.PersistentClient(path=self.config.vector_store.persist_dir)
+        try:
+            self._encoding = tiktoken.encoding_for_model(self._embedding_model)
+        except KeyError:
+            self._encoding = tiktoken.get_encoding("cl100k_base")
 
-        # Create separate collections for different data types
-        self._hospital_collection = self._db.get_or_create_collection(
-            name="hospital_knowledge",
-            embedding_function=self._embed,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self._pinecone = Pinecone(api_key=self._vector_config.pinecone_api_key)
+        index_name = self._vector_config.index_name
+        index_names = self._get_index_names(self._pinecone.list_indexes())
+        if index_name not in index_names:
+            self._pinecone.create_index(
+                name=index_name,
+                dimension=self._vector_config.embedding_dimension,
+                metric="cosine",
+                spec=ServerlessSpec(
+                    cloud=self._vector_config.cloud,
+                    region=self._vector_config.region,
+                ),
+            )
 
-        self._chat_collection = self._db.get_or_create_collection(
-            name="chat_history",
-            embedding_function=self._embed,
-            metadata={"hnsw:space": "cosine"},
-        )
+        index_description = self._pinecone.describe_index(name=index_name)
+        actual_dimension = self._value(index_description, "dimension")
+        if actual_dimension != self._vector_config.embedding_dimension:
+            raise ValueError(
+                f"Pinecone index '{index_name}' has dimension {actual_dimension}; "
+                f"the configured embedding dimension is {self._vector_config.embedding_dimension}"
+            )
 
-        self._appointment_collection = self._db.get_or_create_collection(
-            name="appointments",
-            embedding_function=self._embed,
-            metadata={"hnsw:space": "cosine"},
-        )
+        index_factory = getattr(self._pinecone, "index", None) or self._pinecone.Index
+        index_host = self._value(index_description, "host")
+        self._index = index_factory(host=index_host) if index_host else index_factory(index_name)
+
+    @staticmethod
+    def _value(value: Any, key: str, default: Any = None) -> Any:
+        if isinstance(value, dict):
+            return value.get(key, default)
+        return getattr(value, key, default)
+
+    @classmethod
+    def _get_index_names(cls, response: Any) -> List[str]:
+        names = cls._value(response, "names")
+        if callable(names):
+            names = names()
+        if names is not None:
+            return list(names)
+
+        indexes = cls._value(response, "indexes", response)
+        return [cls._value(index, "name") for index in indexes]
 
     def _get_collection(self, collection_name: str):
-        """Get collection by name."""
-        collections = {
-            "hospital_knowledge": self._hospital_collection,
-            "chat_history": self._chat_collection,
-            "appointments": self._appointment_collection
+        """Map the existing collection names to Pinecone namespaces."""
+        namespaces = {"hospital_knowledge", "chat_history", "appointments"}
+        return collection_name if collection_name in namespaces else "hospital_knowledge"
+
+    def _chunk_text(self, text: str) -> List[str]:
+        """Split text into bounded token windows with a small retrieval overlap."""
+        tokens = self._encoding.encode(text.strip())
+        if not tokens:
+            return []
+
+        step = self._chunk_size - self._chunk_overlap
+        chunks = []
+        for start in range(0, len(tokens), step):
+            chunk = self._encoding.decode(tokens[start:start + self._chunk_size]).strip()
+            if chunk:
+                chunks.append(chunk)
+            if start + self._chunk_size >= len(tokens):
+                break
+        return chunks
+
+    @staticmethod
+    def _stable_document_id(document: str, metadata: Dict[str, Any], collection_name: str) -> str:
+        """Create a deterministic ID so re-indexing updates rather than duplicates records."""
+        data_type = str(metadata.get("type", ""))
+        identity_fields = {
+            "user": ("username", "name"),
+            "doctor": ("id", "name"),
+            "chat_message": ("message_id",),
+            "appointment": ("appointment_id",),
         }
-        return collections.get(collection_name, self._hospital_collection)
+        identity = next(
+            (metadata[field] for field in identity_fields.get(data_type, ()) if metadata.get(field)),
+            None,
+        )
+        payload = (
+            f"{collection_name}:{data_type}:{identity}"
+            if identity is not None
+            else f"{collection_name}:{document}:{json.dumps(metadata, sort_keys=True, default=str)}"
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def _clean_metadata(self, metadata: Dict[str, Any]) -> Dict[str, str]:
         """Clean metadata to ensure all values are hashable strings."""
@@ -107,39 +146,139 @@ class VectorStoreService:
 
         return cleaned_meta
 
+    @staticmethod
+    def _restore_metadata(metadata: Any) -> Dict[str, Any]:
+        """Restore JSON-encoded values from Pinecone metadata."""
+        if not isinstance(metadata, dict):
+            return {}
+
+        restored = {}
+        for key, value in metadata.items():
+            if isinstance(value, str) and value.startswith(("[", "{")):
+                try:
+                    restored[key] = json.loads(value)
+                    continue
+                except json.JSONDecodeError:
+                    pass
+            restored[key] = value
+        return restored
+
+    def _embed_texts(self, texts: List[str]) -> List[List[float]]:
+        """Create OpenAI embeddings in bounded batches."""
+        embeddings: List[List[float]] = []
+        for start in range(0, len(texts), self.EMBEDDING_BATCH_SIZE):
+            batch = texts[start:start + self.EMBEDDING_BATCH_SIZE]
+            request = {"model": self._embedding_model, "input": batch}
+            if self._embedding_model.startswith("text-embedding-3-"):
+                request["dimensions"] = self._vector_config.embedding_dimension
+            response = self.openai_client.embeddings.create(**request)
+            batch_embeddings = sorted(response.data, key=lambda item: item.index)
+            if len(batch_embeddings) != len(batch):
+                raise ValueError("Embedding response count did not match the input batch")
+            for item in batch_embeddings:
+                if len(item.embedding) != self._vector_config.embedding_dimension:
+                    raise ValueError("Embedding dimension does not match the Pinecone index")
+                embeddings.append(item.embedding)
+        return embeddings
+
+    def _get_records(
+        self,
+        collection_name: str,
+        where: Dict[str, Any],
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Fetch records matching a Pinecone metadata filter, following all result pages."""
+        if limit is not None and limit <= 0:
+            return []
+
+        namespace = self._get_collection(collection_name)
+        records: List[Dict[str, Any]] = []
+        pagination_token = None
+        while True:
+            response = self._index.fetch_by_metadata(
+                namespace=namespace,
+                filter=where,
+                limit=min(limit, 1000) if limit is not None else 1000,
+                pagination_token=pagination_token,
+            )
+            vectors = self._value(response, "vectors", {}) or {}
+            for record_id, vector in vectors.items():
+                metadata = self._restore_metadata(self._value(vector, "metadata", {}))
+                records.append({
+                    "id": record_id,
+                    "metadata": metadata,
+                    "document": metadata.get("text", ""),
+                })
+                if limit is not None and len(records) >= limit:
+                    return records
+
+            pagination = self._value(response, "pagination")
+            pagination_token = self._value(pagination, "next") or self._value(response, "pagination_token")
+            if not pagination_token:
+                return records
+
     def upsert_documents(
             self,
             documents: List[str],
             metadatas: List[Dict[str, Any]],
             ids: Optional[List[str]] = None,
             collection_name: str = "hospital_knowledge"
-    ) -> None:
-        """Upsert documents into the specified vector store collection."""
+    ) -> List[str]:
+        """Chunk, embed, and upsert documents into a Pinecone namespace."""
         try:
             if not documents:
                 self.logger.warning("No documents provided for upsert")
-                return
+                return []
+            if len(metadatas) != len(documents):
+                raise ValueError("Each document must have exactly one metadata record")
+            if ids is not None and len(ids) != len(documents):
+                raise ValueError("Each document must have exactly one ID")
 
-            if not ids:
-                ids = [str(uuid.uuid4()) for _ in documents]
+            chunk_texts: List[str] = []
+            chunk_ids: List[str] = []
+            chunk_metadatas: List[Dict[str, str]] = []
+            for index, document in enumerate(documents):
+                metadata = metadatas[index] or {}
+                base_id = ids[index] if ids is not None else self._stable_document_id(
+                    document, metadata, collection_name
+                )
+                chunks = self._chunk_text(document)
+                if metadata.get("type") in {"user", "appointment"} and len(chunks) > 1:
+                    raise ValueError(
+                        f"A {metadata['type']} record must fit within the {self._chunk_size}-token chunk limit"
+                    )
+                cleaned_metadata = self._clean_metadata(metadata)
+                for chunk_index, chunk in enumerate(chunks):
+                    record_id = base_id if len(chunks) == 1 else f"{base_id}#chunk-{chunk_index:05d}"
+                    chunk_texts.append(chunk)
+                    chunk_ids.append(record_id)
+                    chunk_metadata = dict(cleaned_metadata)
+                    chunk_metadata.update({
+                        "text": chunk,
+                        "chunk_index": str(chunk_index),
+                        "chunk_count": str(len(chunks)),
+                    })
+                    chunk_metadatas.append(chunk_metadata)
 
-            cleaned_metadatas = []
-            for metadata in metadatas:
-                if metadata is None:
-                    cleaned_metadatas.append({})
-                else:
-                    cleaned_metadatas.append(self._clean_metadata(metadata))
+            if not chunk_texts:
+                return []
 
-            collection = self._get_collection(collection_name)
-            collection.upsert(
-                documents=documents,
-                metadatas=cleaned_metadatas,
-                ids=ids
-            )
-            self.logger.info(f"Upserted {len(documents)} documents to {collection_name}")
+            embeddings = self._embed_texts(chunk_texts)
+            vectors = [
+                {"id": record_id, "values": embedding, "metadata": metadata}
+                for record_id, embedding, metadata in zip(chunk_ids, embeddings, chunk_metadatas)
+            ]
+            namespace = self._get_collection(collection_name)
+            for start in range(0, len(vectors), self.UPSERT_BATCH_SIZE):
+                self._index.upsert(
+                    vectors=vectors[start:start + self.UPSERT_BATCH_SIZE],
+                    namespace=namespace,
+                )
+            self.logger.info("Vector records upserted", extra={"record_count": len(vectors), "namespace": namespace})
+            return chunk_ids
 
         except Exception as e:
-            self.logger.error(f"Failed to upsert documents: {e}")
+            self.logger.error("Failed to upsert documents", extra={"error_type": type(e).__name__})
             raise
 
     def search(self, query: str, top_k: int = 5, collection_name: str = "hospital_knowledge") -> List[Dict[str, Any]]:
@@ -148,52 +287,33 @@ class VectorStoreService:
             if not query or not isinstance(query, str) or not query.strip():
                 return []
 
-            collection = self._get_collection(collection_name)
-            results = collection.query(
-                query_texts=[query],
-                n_results=max(1, min(top_k, 20))
+            query_embedding = self._embed_texts([query])[0]
+            results = self._index.query(
+                namespace=self._get_collection(collection_name),
+                vector=query_embedding,
+                top_k=max(1, min(top_k, 20)),
+                include_metadata=True,
             )
-
-            ids = results.get("ids") if results else None
-            docs = results.get("documents") if results else None
-            metas = results.get("metadatas") if results else None
-            dists = results.get("distances") if results else None
-
-            if not ids or not ids[0]:
-                return []
-
-            if not dists or not dists[0]:
-                dists = [[None] * len(ids[0])]
-
+            matches = self._value(results, "matches", []) or []
             hits: List[Dict[str, Any]] = []
-            for i, doc_id in enumerate(ids[0]):
-                text_val = docs[0][i] if docs and len(docs[0]) > i else ""
-                meta_val = metas[0][i] if metas and len(metas[0]) > i else {}
-                dist_val = dists[0][i] if dists and len(dists[0]) > i else None
-
-                parsed_meta = {}
-                if isinstance(meta_val, dict):
-                    for k, v in meta_val.items():
-                        try:
-                            if isinstance(v, str) and (v.startswith('[') or v.startswith('{')):
-                                parsed_meta[k] = json.loads(v)
-                            else:
-                                parsed_meta[k] = v
-                        except (json.JSONDecodeError, TypeError):
-                            parsed_meta[k] = v
-
+            for match in matches:
+                metadata = self._restore_metadata(self._value(match, "metadata", {}))
+                score = self._value(match, "score")
                 hits.append({
-                    "id": doc_id,
-                    "text": text_val,
-                    "metadata": parsed_meta,
-                    "distance": dist_val,
+                    "id": self._value(match, "id"),
+                    "text": metadata.get("text", ""),
+                    "metadata": metadata,
+                    "distance": 1 - score if score is not None else None,
                 })
 
-            self.logger.debug(f"Found {len(hits)} similar documents for query in {collection_name}")
+            self.logger.debug(
+                "Vector search completed",
+                extra={"result_count": len(hits), "namespace": collection_name},
+            )
             return hits
 
         except Exception as e:
-            self.logger.error(f"Failed to search vector store: {e}")
+            self.logger.error("Failed to search vector store", extra={"error_type": type(e).__name__})
             return []
 
     def index_hospital_data(self, hospital_data: Dict[str, Any]) -> None:
@@ -202,6 +322,15 @@ class VectorStoreService:
             if not hospital_data:
                 self.logger.warning("No hospital data provided for indexing")
                 return
+
+            record_types = [
+                "user", "doctor", "validation_rule", "process_rule", "formatting_rule",
+                "reference_response", "hospital_info",
+            ]
+            existing_records = self._get_records(
+                "hospital_knowledge",
+                {"type": {"$in": record_types}},
+            )
 
             docs: List[str] = []
             metas: List[Dict[str, Any]] = []
@@ -225,6 +354,7 @@ class VectorStoreService:
                         add_doc(text, {
                             "type": "user",
                             "username": user.get("username", ""),
+                            "name": user.get("name", ""),
                             "role": user.get("role", ""),
                             "data": user
                         })
@@ -242,6 +372,7 @@ class VectorStoreService:
                         )
                         add_doc(text, {
                             "type": "doctor",
+                            "id": doctor.get("id", ""),
                             "name": doctor.get("name", ""),
                             "shift": doctor.get("shift", ""),
                             "specialty": doctor.get("specialty", ""),
@@ -301,12 +432,22 @@ class VectorStoreService:
                     "data": hospital_name
                 })
 
+            indexed_ids = self.upsert_documents(
+                documents=docs,
+                metadatas=metas,
+                collection_name="hospital_knowledge",
+            ) if docs else []
+            stale_ids = [record["id"] for record in existing_records if record["id"] not in indexed_ids]
+            for start in range(0, len(stale_ids), self.DELETE_BATCH_SIZE):
+                self._index.delete(
+                    ids=stale_ids[start:start + self.DELETE_BATCH_SIZE],
+                    namespace="hospital_knowledge",
+                )
             if docs:
-                self.upsert_documents(documents=docs, metadatas=metas, collection_name="hospital_knowledge")
-                self.logger.info(f"Hospital data indexed successfully - {len(docs)} documents")
+                self.logger.info("Hospital data indexed successfully", extra={"document_count": len(docs)})
 
         except Exception as e:
-            self.logger.error(f"Failed to index hospital data: {e}")
+            self.logger.error("Failed to index hospital data", extra={"error_type": type(e).__name__})
             raise
 
     def create_chat_message(self, user: str, role: str, content: str) -> Dict[str, Any]:
@@ -335,11 +476,11 @@ class VectorStoreService:
                 collection_name="chat_history"
             )
 
-            self.logger.info(f"Chat message created with ID: {message_id}")
+            self.logger.info("Chat message persisted")
             return {"success": True, "id": message_id, "message": "Chat message created successfully"}
 
         except Exception as e:
-            self.logger.error(f"Failed to create chat message: {e}")
+            self.logger.error("Failed to create chat message", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}
 
     def get_last_n_chat_messages(self, user: str, n: int = 5) -> Dict[str, Any]:
@@ -348,22 +489,21 @@ class VectorStoreService:
             if not user or n <= 0:
                 return {"success": True, "data": []}
 
-            results = self._chat_collection.get(
-                where={"user": user},
-                limit=n * 2
-            )
-
-            if not results or not results.get("metadatas"):
+            results = self._get_records("chat_history", {"user": user})
+            if not results:
                 return {"success": True, "data": []}
 
             messages = []
-            metadatas = results.get("metadatas", [])
-            ids = results.get("ids", [])
-
-            for i, metadata in enumerate(metadatas):
+            seen_message_ids = set()
+            for record in results:
+                metadata = record["metadata"]
                 if metadata and metadata.get("user") == user:
+                    message_id = metadata.get("message_id") or record.get("id")
+                    if message_id in seen_message_ids:
+                        continue
+                    seen_message_ids.add(message_id)
                     messages.append({
-                        "id": ids[i] if i < len(ids) else None,
+                        "id": message_id,
                         "user": metadata.get("user"),
                         "role": metadata.get("role"),
                         "content": metadata.get("content"),
@@ -376,7 +516,7 @@ class VectorStoreService:
             return {"success": True, "data": messages}
 
         except Exception as e:
-            self.logger.error(f"Failed to get chat messages: {e}")
+            self.logger.error("Failed to get chat messages", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}
 
     def create_appointment(self, appointment_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -419,11 +559,11 @@ class VectorStoreService:
                 collection_name="appointments"
             )
 
-            self.logger.info(f"Appointment created with ID: {appointment_id}")
+            self.logger.info("Appointment created")
             return {"success": True, "id": appointment_id, "message": "Appointment created successfully"}
 
         except Exception as e:
-            self.logger.error(f"Failed to create appointment: {e}")
+            self.logger.error("Failed to create appointment", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}
 
     def cancel_appointment(self, appointment_id: str, user_role: str, requesting_user: str, reason: str = "") -> Dict[str, Any]:
@@ -433,14 +573,11 @@ class VectorStoreService:
                 return {"success": False, "error": "Missing required fields"}
 
             # Get the appointment
-            results = self._appointment_collection.get(
-                where={"appointment_id": appointment_id}
-            )
-
-            if not results or not results.get("metadatas") or not results["metadatas"]:
+            results = self._get_records("appointments", {"appointment_id": appointment_id}, limit=1)
+            if not results:
                 return {"success": False, "error": "Appointment not found"}
 
-            appointment_metadata = results["metadatas"][0]
+            appointment_metadata = results[0]["metadata"]
 
             # Check if already cancelled
             if appointment_metadata.get("status") == "cancelled":
@@ -489,7 +626,7 @@ class VectorStoreService:
                 collection_name="appointments"
             )
 
-            self.logger.info(f"Appointment {appointment_id} cancelled by {requesting_user}")
+            self.logger.info("Appointment cancelled")
             return {
                 "success": True,
                 "message": "Appointment cancelled successfully",
@@ -499,23 +636,19 @@ class VectorStoreService:
             }
 
         except Exception as e:
-            self.logger.error(f"Failed to cancel appointment: {e}")
+            self.logger.error("Failed to cancel appointment", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}
 
     def get_all_appointments(self) -> Dict[str, Any]:
         """Get all appointments from vector database."""
         try:
-            results = self._appointment_collection.get(
-                where={"type": "appointment"}
-            )
-
-            if not results or not results.get("metadatas"):
+            results = self._get_records("appointments", {"type": "appointment"})
+            if not results:
                 return {"success": True, "data": []}
 
             appointments = []
-            metadatas = results.get("metadatas", [])
-
-            for metadata in metadatas:
+            for record in results:
+                metadata = record["metadata"]
                 if metadata:
                     appointments.append({
                         "id": metadata.get("appointment_id"),
@@ -537,18 +670,18 @@ class VectorStoreService:
             return {"success": True, "data": appointments}
 
         except Exception as e:
-            self.logger.error(f"Failed to get appointments: {e}")
+            self.logger.error("Failed to get appointments", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}
 
     def get_hospital_data(self) -> Dict[str, Any]:
         """Get hospital data from vector database."""
         try:
-            results = self._hospital_collection.get(
-                where={"type": {"$in": ["user", "doctor", "validation_rule", "process_rule", "formatting_rule",
-                                        "reference_response", "hospital_info"]}}
+            results = self._get_records(
+                "hospital_knowledge",
+                {"type": {"$in": ["user", "doctor", "validation_rule", "process_rule", "formatting_rule",
+                                   "reference_response", "hospital_info"]}},
             )
-
-            if not results or not results.get("metadatas"):
+            if not results:
                 return {"success": True, "data": {}}
 
             hospital_data = {
@@ -561,8 +694,9 @@ class VectorStoreService:
                 "hospital": ""
             }
 
-            metadatas = results.get("metadatas", [])
-            for metadata in metadatas:
+            seen_entities = set()
+            for record in results:
+                metadata = record["metadata"]
                 if not metadata:
                     continue
 
@@ -580,8 +714,16 @@ class VectorStoreService:
                             parsed_data = raw_data
 
                         if data_type == "user" and isinstance(hospital_data["users"], list):
+                            entity_id = metadata.get("username") or metadata.get("name") or record["id"]
+                            if entity_id in seen_entities:
+                                continue
+                            seen_entities.add(entity_id)
                             hospital_data["users"].append(parsed_data)
                         elif data_type == "doctor" and isinstance(hospital_data["doctors"], list):
+                            entity_id = metadata.get("id") or metadata.get("name") or record["id"]
+                            if entity_id in seen_entities:
+                                continue
+                            seen_entities.add(entity_id)
                             hospital_data["doctors"].append(parsed_data)
                         elif data_type == "validation_rule":
                             category = metadata.get("category", "")
@@ -605,10 +747,13 @@ class VectorStoreService:
                             if key == "hospital_name":
                                 hospital_data["hospital"] = parsed_data
                     except (json.JSONDecodeError, TypeError) as e:
-                        self.logger.warning(f"Failed to parse data for {data_type}: {e}")
+                        self.logger.warning(
+                            "Failed to parse indexed data",
+                            extra={"error_type": type(e).__name__, "record_type": data_type},
+                        )
 
             return {"success": True, "data": hospital_data}
 
         except Exception as e:
-            self.logger.error(f"Failed to get hospital data: {e}")
+            self.logger.error("Failed to get hospital data", extra={"error_type": type(e).__name__})
             return {"success": False, "error": str(e)}

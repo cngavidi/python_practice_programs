@@ -20,9 +20,14 @@ class OpenAIConfig:
 @dataclass
 class VectorStoreConfig:
     """Vector store configuration."""
-    persist_dir: str
-    collection_name: str
+    pinecone_api_key: Optional[str]
+    index_name: str
+    cloud: str
+    region: str
+    embedding_dimension: int
     embedding_model: str
+    chunk_size: int
+    chunk_overlap: int
 
 
 @dataclass
@@ -86,7 +91,9 @@ class ConfigManager:
             with open(config_path, 'r', encoding='utf-8') as f:
                 return json.load(f)
         except Exception as e:
-            logging.error(f"Failed to load {filename}: {e}")
+            logging.getLogger(__name__).error(
+                "Failed to load JSON configuration", extra={"error_type": type(e).__name__}
+            )
             return {}
 
     def _load_config(self) -> AppConfig:
@@ -112,9 +119,14 @@ class ConfigManager:
 
             # Vector store configuration
             vector_config = VectorStoreConfig(
-                persist_dir=os.getenv("VECTOR_PERSIST_DIR", "../.chroma"),
-                collection_name=os.getenv("VECTOR_COLLECTION", "hospital_knowledge"),
-                embedding_model=openai_config.embedding_model
+                pinecone_api_key=os.getenv("PINECONE_API_KEY"),
+                index_name=os.getenv("PINECONE_INDEX_NAME", "vector-chat"),
+                cloud=os.getenv("PINECONE_CLOUD", "aws"),
+                region=os.getenv("PINECONE_REGION", "us-east-1"),
+                embedding_dimension=int(os.getenv("PINECONE_DIMENSION", "1536")),
+                embedding_model=openai_config.embedding_model,
+                chunk_size=int(os.getenv("VECTOR_CHUNK_SIZE", "400")),
+                chunk_overlap=int(os.getenv("VECTOR_CHUNK_OVERLAP", "40")),
             )
 
             return AppConfig(
@@ -125,7 +137,9 @@ class ConfigManager:
             )
 
         except Exception as e:
-            logging.error(f"Failed to load configuration: {e}")
+            logging.getLogger(__name__).error(
+                "Failed to load application configuration", extra={"error_type": type(e).__name__}
+            )
             raise
 
 
